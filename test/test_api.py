@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 import unittest
 
@@ -34,6 +35,25 @@ def infinite_marking_job(c):
 
 
 class TestAPI(unittest.TestCase):
+    def test_api_recovers_after_aborted_job(self):
+        """A job submitted while an aborted job exits is still processed."""
+        controller = GalvoController()
+        aborted = threading.Event()
+        completed = threading.Event()
+
+        def aborted_job(c):
+            c.submit(completed_job)
+            aborted.set()
+            raise ConnectionAbortedError
+
+        def completed_job(c):
+            completed.set()
+            return True
+
+        controller.submit(aborted_job)
+        self.assertTrue(aborted.wait(1))
+        self.assertTrue(completed.wait(1))
+
     def test_api_shutdown_job(self):
         """
         Test submission of a test job with shutdown.

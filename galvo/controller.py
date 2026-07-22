@@ -212,9 +212,12 @@ class GalvoController:
 
     def start(self):
         self._shutdown = False
-        if not self._spooler_thread:
-            self._spooler_thread = threading.Thread(target=self._spooler_run)
-            self._spooler_thread.start()
+        with self._spooler_lock:
+            if self._spooler_thread:
+                return
+            spooler_thread = threading.Thread(target=self._spooler_run)
+            self._spooler_thread = spooler_thread
+        spooler_thread.start()
 
     def _spooler_run(self):
         """
@@ -224,36 +227,48 @@ class GalvoController:
 
         :return:
         """
-        while self._queue:
-            with self._spooler_lock:
-                if self.paused:
-                    self._spooler_lock.wait()
-                    continue
-                try:
-                    program = self._queue[0]
-                except IndexError:
-                    # There is no work to do.
-                    return
-            self._current = program
-            if self._shutdown:
-                return
-            try:
-                fully_executed = program(self)
-            except ConnectionAbortedError:
-                # Driver could no longer connect to where it was told to send the data.
-                return
-            except ConnectionRefusedError:
-                # Driver connection failed but, we are not giving up.
+        try:
+            while self._queue:
+                with self._spooler_lock:
+                    if self.paused:
+                        self._spooler_lock.wait()
+                        continue
+                    try:
+                        program = self._queue[0]
+                    except IndexError:
+                        # There is no work to do.
+                        return
+                self._current = program
                 if self._shutdown:
                     return
-                with self._spooler_lock:
-                    self._spooler_lock.wait()
-                continue
-            if fully_executed:
-                # all work finished
-                self.remove(program)
-                self.initial_configuration()
-        self._spooler_thread = None
+                try:
+                    fully_executed = program(self)
+                except ConnectionAbortedError:
+                    # Driver could no longer connect to where it was told to send the data.
+                    self.remove(program)
+                    return
+                except ConnectionRefusedError:
+                    # Driver connection failed but, we are not giving up.
+                    if self._shutdown:
+                        return
+                    with self._spooler_lock:
+                        self._spooler_lock.wait()
+                    continue
+                if fully_executed:
+                    # all work finished
+                    self.remove(program)
+                    self.initial_configuration()
+        finally:
+            with self._spooler_lock:
+                self._spooler_thread = None
+                if self._queue and not self._shutdown:
+                    spooler_thread = threading.Thread(target=self._spooler_run)
+                    self._spooler_thread = spooler_thread
+                else:
+                    spooler_thread = None
+                self._spooler_lock.notify_all()
+            if spooler_thread:
+                spooler_thread.start()
 
     @property
     def current(self):
